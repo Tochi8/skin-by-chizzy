@@ -1,5 +1,6 @@
 import { Router } from "express";
 import pool from "../database/pool.js";
+import Decimal from "decimal.js";
 
 const router = Router();
 
@@ -125,7 +126,7 @@ for (const item of items) {
   }
 }
 
-let subtotal = 0;
+let subtotal = new Decimal(0);
 
 const orderItems = items.map((item: {
   product_id: string;
@@ -133,23 +134,24 @@ const orderItems = items.map((item: {
 }) => {
   const product = productMap.get(item.product_id)!;
 
-  const unitPrice = Number(product.price);
-  const lineTotal = unitPrice * item.quantity;
+  const unitPrice = new Decimal(product.price);
 
-  subtotal += lineTotal;
+  const lineTotal = unitPrice.mul(item.quantity);
+
+  subtotal = subtotal.plus(lineTotal);
 
   return {
     product_id: product.id,
     product_name: product.name,
     product_sku: product.sku,
     quantity: item.quantity,
-    unit_price: unitPrice,
-    line_total: lineTotal
+    unit_price: unitPrice.toFixed(2),
+    line_total: lineTotal.toFixed(2)
   };
 });
 
-const shippingFee = 0;
-const totalAmount = subtotal + shippingFee;
+const shippingFee = new Decimal(0)
+const totalAmount = subtotal.plus(shippingFee);
 
 const orderResult = await client.query(
   `INSERT INTO orders (
@@ -166,9 +168,9 @@ const orderResult = await client.query(
     customer_name.trim(),
     customer_phone.trim(),
     delivery_address.trim(),
-    subtotal,
-    shippingFee,
-    totalAmount
+    subtotal.toFixed(2),
+    shippingFee.toFixed(2),
+    totalAmount.toFixed(2)
   ]
 );
 
@@ -225,23 +227,21 @@ res.status(201).json({
   });
 
 } finally {
+  let releaseError: Error | undefined;
+
   if (transactionStarted) {
     try {
       await client.query("ROLLBACK");
     } catch (rollbackError) {
       console.error("Transaction rollback failed:", rollbackError);
 
-      client.release(
-        rollbackError instanceof Error
-          ? rollbackError
-          : new Error("Transaction rollback failed")
-      );
-
-      return;
+      releaseError = rollbackError instanceof Error
+        ? rollbackError
+        : new Error("Transaction rollback failed");
     }
   }
 
-  client.release();
+  client.release(releaseError);
 }
 });
 
