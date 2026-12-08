@@ -1,18 +1,54 @@
 import { Router } from "express";
 import pool from "../database/pool.js";
 import Decimal from "decimal.js";
+import { z } from "zod";
 
 const router = Router();
 
-router.post("/", async (req, res) => {
-  const body = req.body;
+const createOrderSchema = z.object({
+  customer_name: z.string().trim().min(1, "Customer name is required"),
 
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    res.status(400).json({
-      success: false,
-      message: "Invalid request body"
+  customer_phone: z.string().trim().min(1, "Customer phone is required"),
+
+  delivery_address: z.string().trim().min(1, "Delivery address is required"),
+
+  items: z.array(
+    z.object({
+      product_id: z.string().uuid('invalid product ID'),
+
+      quantity: z.number()
+      .int("Quantity must be an integer")
+      .positive("Quantity must be greater than zero")
+    }).strict()
+  ).min(1, "At least one product is required")
+}).strict().superRefine((data, ctx) => {
+  const seen = new Set<string>();
+
+  data.items.forEach((item, index) => {
+    if(seen.has(item.product_id)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["items", index, "product_id"],
+        message: "Duplicate products are not allowed in an order"
+      });
+    }
+    
+    seen.add(item.product_id);
+  });
+});
+
+router.post("/", async (req, res) => {
+  const validation = createOrderSchema.safeParse(req.body);
+
+  if(!validation.success) {
+    return res.status(400).json({
+    success: false,
+    message: "Invalid order data",
+    errors: validation.error.issues.map((issue) => ({
+      field: issue.path.join("."),
+      message: issue.message
+    }))
     });
-    return;
   }
 
   const {
@@ -20,59 +56,9 @@ router.post("/", async (req, res) => {
     customer_phone,
     delivery_address,
     items
-  } = body;
+  } = validation.data;
 
-  if (
-    typeof customer_name !== "string" ||
-    customer_name.trim() === "" ||
-    typeof customer_phone !== "string" ||
-    customer_phone.trim() === "" ||
-    typeof delivery_address !== "string" ||
-    delivery_address.trim() === ""
-  ) {
-    res.status(400).json({
-      success: false,
-      message: "Customer name, phone and delivery address are required"
-    });
-    return;
-  }
-
-  if (!Array.isArray(items) || items.length === 0) {
-    res.status(400).json({
-      success: false,
-      message: "Order must contain at least one product"
-    });
-    return;
-  }
-
-  const productIds = new Set<string>();
-
-  for (const item of items) {
-    if (
-      !item ||
-      typeof item !== "object" ||
-      typeof item.product_id !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.product_id) ||
-      !Number.isInteger(item.quantity) ||
-      item.quantity <= 0
-    ) {
-      res.status(400).json({
-        success: false,
-        message: "Each item must have a valid product ID and positive integer quantity"
-      });
-      return;
-    }
-
-    if (productIds.has(item.product_id)) {
-      res.status(400).json({
-        success: false,
-        message: "Duplicate products are not allowed in an order"
-      });
-      return;
-    }
-
-    productIds.add(item.product_id);
-  }
+  const productIds = items.map((item) => item.product_id);
 
   const client = await pool.connect();
   let transactionStarted = false;
@@ -92,7 +78,7 @@ router.post("/", async (req, res) => {
 
   const products = result.rows;
 
-  if (products.length !== productIds.size) {
+  if (products.length !== productIds.length) {
     res.status(400).json({
       success: false,
       message: "One or more products do not exist"
