@@ -1,41 +1,9 @@
 import { Router } from "express";
 import pool from "../database/pool.js";
 import Decimal from "decimal.js";
-import { z } from "zod";
+import { createOrderSchema} from "../validation/order.schema.js";
 
 const router = Router();
-
-const createOrderSchema = z.object({
-  customer_name: z.string().trim().min(1, "Customer name is required"),
-
-  customer_phone: z.string().trim().min(1, "Customer phone is required"),
-
-  delivery_address: z.string().trim().min(1, "Delivery address is required"),
-
-  items: z.array(
-    z.object({
-      product_id: z.string().uuid('invalid product ID'),
-
-      quantity: z.number()
-      .int("Quantity must be an integer")
-      .positive("Quantity must be greater than zero")
-    }).strict()
-  ).min(1, "At least one product is required")
-}).strict().superRefine((data, ctx) => {
-  const seen = new Set<string>();
-
-  data.items.forEach((item, index) => {
-    if(seen.has(item.product_id)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["items", index, "product_id"],
-        message: "Duplicate products are not allowed in an order"
-      });
-    }
-    
-    seen.add(item.product_id);
-  });
-});
 
 router.post("/", async (req, res) => {
   const validation = createOrderSchema.safeParse(req.body);
@@ -151,9 +119,9 @@ const orderResult = await client.query(
   VALUES ($1, $2, $3, $4, $5, $6)
   RETURNING *`,
   [
-    customer_name.trim(),
-    customer_phone.trim(),
-    delivery_address.trim(),
+    customer_name,
+    customer_phone,
+    delivery_address,
     subtotal.toFixed(2),
     shippingFee.toFixed(2),
     totalAmount.toFixed(2)
